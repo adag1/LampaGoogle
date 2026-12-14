@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Google → Lampa Windows
-// @version      0.4.0
+// @version      0.4.1
 // @match        https://www.google.com/interests/saved*
 // @match        https://www.google.com/search*
 // @connect      127.0.0.1
@@ -13,8 +13,8 @@
 'use strict'
 if(window.top!==window.self||!location.pathname.startsWith('/interests/saved'))return
 const legacy=location.hash.match(/^#lampa-([a-f0-9]{48})$/)
-if(!legacy&&location.hash!=='#lampa-background')return
-const job=GM_getValue('queue',null)
+if(!legacy)return
+let job=GM_getValue('queue',null)
 const info=document.createElement('div')
 info.style.cssText='position:fixed;bottom:8px;right:8px;background:#142037;color:white;padding:10px;z-index:2147483647;font:14px Arial;border-radius:8px'
 document.body.append(info)
@@ -24,7 +24,7 @@ const norm=s=>String(s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-
 function notify(message){info.textContent='Lampa · '+message;info.title='Нажмите для паузы'}
 info.onclick=()=>{stop=true;notify('Пауза')}
 function send(payload){
-    return new Promise((ok,fail)=>GM_xmlhttpRequest({url:'http://127.0.0.1:38473/'+(legacy?'job':'background'),method:'POST',anonymous:true,headers:{'X-Lampa-Job':legacy?legacy[1]:'background-v1','Content-Type':'application/json'},data:JSON.stringify(payload),timeout:12000,onload:r=>r.status===200?ok():fail(Error('Помощник '+r.status)),onerror:()=>fail(Error('Нет связи')),ontimeout:()=>fail(Error('Таймаут'))}))
+    return new Promise((ok,fail)=>GM_xmlhttpRequest({url:'http://127.0.0.1:38473/'+ 'job',method:'POST',anonymous:true,headers:{'X-Lampa-Job':legacy[1],'Content-Type':'application/json'},data:JSON.stringify(payload),timeout:12000,onload:r=>r.status===200?ok():fail(Error('Помощник '+r.status)),onerror:()=>fail(Error('Нет связи')),ontimeout:()=>fail(Error('Таймаут'))}))
 }
 function parse(doc,row){
     const text=a=>(a.textContent||'').trim()
@@ -45,14 +45,32 @@ function parse(doc,row){
     return 'matched'
 }
 async function run(){
-    if(!job?.items?.length)throw Error('Не найдена сохранённая очередь')
+    if(!job?.items?.length){
+        const cards=new Map()
+        for(let i=0;i<80;i++){
+            const root=document.querySelector('h2')
+            if(!root||!root.textContent.includes('Список просмотра в Поиске')){
+                const a=[...document.links].find(a=>a.pathname.includes('/saved/list/')&&/Список просмотра в Поиске/i.test(a.getAttribute('aria-label')||a.innerText))
+                if(a&&a.origin===location.origin){a.click();await sleep(1300);continue}
+                await sleep(500);continue
+            }
+            for(const a of document.querySelectorAll('a[aria-label][href*="/search"]')){
+                if(a.origin===location.origin&&a.pathname==='/search'&&a.search.includes('stick=')&&a.getClientRects().length)cards.set(a.href,{title:a.innerText.trim(),url:a.href,status:'unknown'})
+            }
+            const next=[...document.querySelectorAll('[aria-label="Следующая страница"]')].find(a=>a.getClientRects().length)
+            if(!next||next.disabled)break
+            next.click();await sleep(1500)
+        }
+        if(!cards.size)throw Error('Список не загружен')
+        job={items:[...cards.values()],i:0}
+    }
     const rows=job.items
     let misses=0
     async function report(message,done=false){
         GM_setValue('queue',job)
         notify(message)
         const data={message}
-        if(!legacy||done)Object.assign(data,{items:rows,position:job.i})
+        Object.assign(data,{items:rows,position:job.i})
         if(done)data.format='lampa-google-1'
         await send(data)
     }
@@ -80,5 +98,5 @@ async function run(){
     await report('Очередь проверена',true)
 }
 try{await navigator.locks.request('lampa-import',{ifAvailable:true},lock=>lock?run():notify('Уже выполняется'))}
-catch(e){notify(e.message);await send({message:e.message,position:job?.i,items:legacy?undefined:job?.items}).catch(()=>{})}
+catch(e){notify(e.message);await send({message:e.message,position:job?.i,items:job?.items}).catch(()=>{})}
 })()
