@@ -101,7 +101,7 @@ function open(){
             },3000)
         }catch(e){msg.textContent='Сначала запустите start.cmd на компьютере'}
     },controls)
-    file.onchange=()=>load(file.files)
+    file.onchange=()=>{clearInterval(poll);load(file.files)}
     async function load(files){
         if(busy)return
         try{
@@ -130,7 +130,7 @@ function open(){
             let failed=0
             for(const [i,r] of rows.entries()){
                 if(stop||failed>=4)break
-                if(r.card||!r.title)continue
+                if(r.card||!r.title||r.status==='unknown')continue
                 msg.textContent='Поиск '+(i+1)+' / '+rows.length+' · '+r.title
                 const found=await search(r.title)
                 failed=found?0:failed+1
