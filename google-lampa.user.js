@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Google → Lampa Windows
-// @version      0.3.0
+// @version      0.4.0
 // @match        https://www.google.com/interests/saved*
 // @match        https://www.google.com/search*
 // @connect      127.0.0.1
@@ -11,100 +11,74 @@
 // ==/UserScript==
 (async function(){
 'use strict'
-const start=location.hash.match(/^#lampa-([a-f0-9]{48})$/)
-const key='lampaJobId'
-if(start)sessionStorage.setItem(key,start[1])
-const id=sessionStorage.getItem(key)
-if(!id)return
+if(window.top!==window.self||!location.pathname.startsWith('/interests/saved'))return
+const legacy=location.hash.match(/^#lampa-([a-f0-9]{48})$/)
+if(!legacy&&location.hash!=='#lampa-background')return
+const job=GM_getValue('queue',null)
+const info=document.createElement('div')
+info.style.cssText='position:fixed;bottom:8px;right:8px;background:#142037;color:white;padding:10px;z-index:2147483647;font:14px Arial;border-radius:8px'
+document.body.append(info)
+let stop=false
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
-let job=GM_getValue('queue',null)
-const panel=document.createElement('div')
-panel.style.cssText='position:fixed;bottom:20px;right:20px;background:#142037;color:white;padding:16px;z-index:2147483647;font:15px Arial;border-radius:12px;max-width:440px'
-document.body.append(panel)
-const info=document.createElement('span');panel.append(info)
-function button(text,fn){const b=document.createElement('button');b.textContent=text;b.style.cssText='background:#3367c7;color:white;padding:9px;margin:6px;border:0;border-radius:7px;cursor:pointer';b.onclick=fn;panel.append(b)}
-const save=()=>GM_setValue('queue',job)
-function send(data){
-    return new Promise((ok,fail)=>GM_xmlhttpRequest({url:'http://127.0.0.1:38473/job',method:'POST',anonymous:true,headers:{'X-Lampa-Job':id,'Content-Type':'application/json'},data:JSON.stringify(data),timeout:5000,onload:r=>r.status===200?ok():fail(),onerror:fail,ontimeout:fail}))
+const norm=s=>String(s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]+/g,' ').trim()
+function notify(message){info.textContent='Lampa · '+message;info.title='Нажмите для паузы'}
+info.onclick=()=>{stop=true;notify('Пауза')}
+function send(payload){
+    return new Promise((ok,fail)=>GM_xmlhttpRequest({url:'http://127.0.0.1:38473/'+(legacy?'job':'background'),method:'POST',anonymous:true,headers:{'X-Lampa-Job':legacy?legacy[1]:'background-v1','Content-Type':'application/json'},data:JSON.stringify(payload),timeout:12000,onload:r=>r.status===200?ok():fail(Error('Помощник '+r.status)),onerror:()=>fail(Error('Нет связи')),ontimeout:()=>fail(Error('Таймаут'))}))
 }
-function exportFile(){
-    const a=document.createElement('a')
-    a.href=URL.createObjectURL(new Blob([JSON.stringify({format:'lampa-google-1',items:job.items})],{type:'application/json'}))
-    a.download='google-lampa.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+function parse(doc,row){
+    const text=a=>(a.textContent||'').trim()
+    const pressed=[...doc.querySelectorAll('[aria-pressed]')]
+    const control=pressed.find(a=>a.getAttribute('jscontroller')==='I5Flqd'||/^(уже )?(посмотрел[аи]?|смотрел[аи]?|просмотрено|посмотрено|вы посмотрели)\??$/i.test(text(a)))
+    const later=pressed.find(a=>a.getAttribute('jscontroller')==='TdUNyc'||/^хочу посмотреть$/i.test((a.getAttribute('aria-label')||text(a)).trim()))
+    const fields=[...doc.querySelectorAll('[data-attrid="title"],[data-attrid="subtitle"],[role="heading"],h1,h2,span,div')].filter(a=>a.childElementCount<4&&a.textContent.length<250)
+    const name=fields.find(a=>norm(text(a))===norm(row.title))
+    const year=fields.find(a=>/^\d{4}\s*г\.?\s*[‧·•]/.test(text(a)))
+    const title=doc.querySelector('[data-attrid="title"]')
+    if(!control&&!later)return 'no-buttons'
+    if(!name||title&&norm(text(title))!==norm(row.title))return 'different-title'
+    if(!year)return 'no-year'
+    row.year=text(year).slice(0,4)
+    if(control?.getAttribute('aria-pressed')==='true')row.status='viewed'
+    else if(later?.getAttribute('aria-pressed')==='true')row.status='wath'
+    else return 'inactive'
+    return 'matched'
 }
-let paused=false
-function pause(){paused=true;sessionStorage.removeItem(key);info.textContent='Пауза. Для продолжения снова запустите импорт из Lampa.'}
-async function finish(){
-    pause();save()
-    await send({format:'lampa-google-1',items:job.items})
-    info.textContent='Передано в Lampa · '+job.items.length
-}
-async function go(){
-    if(paused)return
-    if(job.i>=job.items.length)return finish()
-    const item=job.items[job.i]
-    if(!item.title){job.i++;save();return go()}
-    location.assign('https://www.google.com/search?hl=ru&q='+encodeURIComponent(item.title+' в ролях'))
-}
-async function scan(){
-    const items=new Map()
-    for(let page=0;page<100;page++){
-        if(paused)return
-        const links=[...document.querySelectorAll('a[aria-label][href*="/search"]')]
-        for(const a of links)if(a.getClientRects().length && a.origin===location.origin && a.pathname==='/search' && a.search.includes('stick=')){
-            items.set(a.href,{title:a.innerText.trim()||new URL(a.href).searchParams.get('q')||'',url:a.href,status:'unknown'})
-        }
-        const next=[...document.querySelectorAll('[aria-label="Следующая страница"],[aria-label="Next page"]')].find(a=>a.getClientRects().length)
-        info.textContent='Собрано '+items.size
-        if(!next||next.disabled||next.getAttribute('aria-disabled')==='true')break
-        const old=location.href
-        next.click()
-        for(let i=0;i<60&&location.href===old;i++)await sleep(200)
-        await sleep(1200)
-        if(location.href===old)break
+async function run(){
+    if(!job?.items?.length)throw Error('Не найдена сохранённая очередь')
+    const rows=job.items
+    let misses=0
+    async function report(message,done=false){
+        GM_setValue('queue',job)
+        notify(message)
+        const data={message}
+        if(!legacy||done)Object.assign(data,{items:rows,position:job.i})
+        if(done)data.format='lampa-google-1'
+        await send(data)
     }
-    const total=document.body.innerText.match(/(\d+)\s+объект/)
-    if(!items.size||total&&items.size!==Number(total[1]))throw Error('Не все страницы загружены. Откройте первую страницу подборки.')
-    job={items:[...items.values()],i:0,misses:0};save();await go()
+    await report('Проверка очереди '+rows.length)
+    for(let i=0;i<rows.length;i++){
+        if(stop)return
+        const row=rows[i]
+        if(row.status!=='unknown'&&row.year)continue
+        if(!row.title){row.reason='no-title';continue}
+        const url=new URL('/search',location.origin)
+        url.searchParams.set('hl','ru')
+        url.searchParams.set('q',row.title+' в ролях')
+        const r=await fetch(url,{credentials:'same-origin',signal:AbortSignal.timeout(25000)})
+        if(!r.ok||new URL(r.url).pathname!=='/search')throw Error('Остановка Google '+r.status)
+        const html=await r.text()
+        if(/id=["']captcha-form|\/sorry\/index/.test(html))throw Error('Нужна проверка Google')
+        const doc=new DOMParser().parseFromString(html,'text/html')
+        row.reason=parse(doc,row)
+        job.i=i+1
+        misses=row.reason==='no-buttons'?misses+1:0
+        await report('Проверено '+job.i+' / '+rows.length+' · '+row.reason)
+        if(misses>=7)throw Error('Google не вернул кнопки для 7 карточек')
+        await sleep(2200)
+    }
+    await report('Очередь проверена',true)
 }
-try{
-    if(start){
-        await send({message:'Chrome подключён. Откройте список просмотра.'})
-        if(job&&job.i<job.items.length){info.textContent='Продолжить с '+(job.i+1)+' из '+job.items.length+'?'
-            button('Продолжить',()=>{job.misses=0;save();go()})
-            button('Заново',()=>{GM_setValue('queue',null);location.reload()})
-            button('Передать собранное',finish);return}
-    }
-    if(location.pathname.startsWith('/interests/saved')){
-        info.textContent='Откройте «Список просмотра в Поиске»'
-        for(let i=0;i<40;i++){
-            const a=[...document.links].find(a=>a.pathname.includes('/saved/list/')&&/Список просмотра в Поиске/i.test(a.getAttribute('aria-label')||a.innerText))
-            if(a&&!location.pathname.includes('/saved/list/')){location.assign(a.href);return}
-            if(location.pathname.includes('/saved/list/')&&document.querySelector('a[aria-label][href*="/search"]'))break
-            await sleep(300)
-        }
-        if(!location.pathname.includes('/saved/list/')||!document.body.innerText.includes('Список просмотра в Поиске'))return
-        button('Стоп',pause);await scan();return
-    }
-    const row=job?.items[job.i]
-    if(!row||new URL(location.href).searchParams.get('q')!==row.title+' в ролях'){pause();return}
-    info.textContent=(job.i+1)+' / '+job.items.length+' · '+row.title
-    button('Пауза',pause);button('Передать сейчас',finish);button('JSON',exportFile)
-    await sleep(2200)
-    if(paused)return
-    const norm=s=>s.toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]+/g,' ').trim()
-    const lines=document.body.innerText.split('\n').map(s=>s.trim())
-    const index=lines.findIndex((s,i)=>norm(s)===norm(row.title)&&/^\d{4}\s*г/.test(lines[i+1]||''))
-    const buttons=[...document.querySelectorAll('[aria-pressed]')].filter(a=>a.getClientRects().length)
-    const active=re=>buttons.some(a=>a.getAttribute('aria-pressed')==='true'&&re.test((a.innerText||a.getAttribute('aria-label')||'').trim()))
-    if(index>=0&&document.body.innerText.includes("В ролях")){
-        row.year=lines[index+1].slice(0,4)
-        if(buttons.some(a=>a.getAttribute('aria-pressed')==='true'&&a.getAttribute('jscontroller')==='I5Flqd')||active(/^(уже )?(посмотрел[аи]?|смотрел[аи]?|просмотрено|посмотрено|вы посмотрели)\??$/i))row.status='viewed'
-        else if(active(/^хочу посмотреть$/i))row.status='wath'
-    }
-    job.i++;job.misses=row.status==='unknown'?job.misses+1:0;save()
-    await send({message:'Проверено '+job.i+' / '+job.items.length+' · '+row.title})
-    if(job.misses>=5){pause();await send({message:'Пауза после 5 неизвестных статусов. Проверьте Chrome.'});return}
-    await sleep(2500);await go()
-}catch(err){pause();info.textContent='Проверьте помощник и Google. '+(err?.message||'Нет связи');if(job)button('JSON',exportFile)}
+try{await navigator.locks.request('lampa-import',{ifAvailable:true},lock=>lock?run():notify('Уже выполняется'))}
+catch(e){notify(e.message);await send({message:e.message,position:job?.i,items:legacy?undefined:job?.items}).catch(()=>{})}
 })()
